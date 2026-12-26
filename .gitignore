@@ -1,0 +1,52 @@
+# Arduino build artifacts
+build/
+.build/
+*.bin
+*.elf
+*.hex
+*.map
+*.o
+*.a
+*.d
+*.uf2
+
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# IDE settings
+.vscode/
+.idea/
+*.code-workspace
+
+# Private credentials
+.env
+.env.*
+!.env.example
+secrets.h
+arduino_secrets.h
+credentials.h
+wifi_credentials.h
+tailscale_authkey.txt
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*.swp
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python cache
+__pycache__/
+*.pyc

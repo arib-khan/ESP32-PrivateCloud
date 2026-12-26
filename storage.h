@@ -1,0 +1,20 @@
+#pragma once
+#include <Arduino.h>
+
+// All file operations use standard POSIX calls under root().
+// A new medium only has to mount itself and report its capacity.
+class Storage {
+ public:
+  virtual bool begin() = 0;                 // must NEVER format
+  virtual bool format() { return false; }   // only on an explicit serial command
+  virtual bool usage(uint64_t &total, uint64_t &used) = 0;
+  virtual const char *root() const = 0;
+  virtual const char *name() const = 0;
+  virtual bool renameReplaces() const { return true; }
+  bool mounted() const { return mounted_; }
+
+ protected:
+  bool mounted_ = false;
+};
+
+Storage &storage();

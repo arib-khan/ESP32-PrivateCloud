@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP Cloud</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<form id="gate" class="gate" hidden>
+  <h1>ESP Cloud</h1>
+  <p id="gateHint"></p>
+  <label id="codeL">Setup code<input name="code" autocomplete="off" autocapitalize="off"></label>
+  <label>Password<input name="password" type="password" required></label>
+  <label id="ssidL">Home Wi-Fi name<input name="ssid" maxlength="32"></label>
+  <label id="wpassL">Wi-Fi password<input name="wpass" type="password" maxlength="63"></label>
+  <p id="gateErr" class="err" role="alert"></p>
+  <button class="primary">Sign in</button>
+</form>
+
+<div id="app" hidden>
+  <aside>
+    <h1>ESP Cloud</h1>
+    <button id="upBtn" class="primary">Upload files</button>
+    <button id="dirBtn">New folder</button>
+    <input id="picker" type="file" multiple hidden>
+    <section class="storage">
+      <div class="meter"><i id="bar"></i></div>
+      <p id="usage"></p>
+      <p id="device" class="muted"></p>
+    </section>
+    <div class="foot"><button id="wifiBtn">Wi-Fi settings</button><button id="outBtn">Sign out</button></div>
+  </aside>
+  <main>
+    <header>
+      <nav id="crumbs" aria-label="Folder path"></nav>
+      <button id="viewBtn"></button>
+    </header>
+    <div id="files"></div>
+    <div id="drop" hidden>Drop files to upload here</div>
+  </main>
+  <div id="queue" aria-live="polite"></div>
+</div>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
