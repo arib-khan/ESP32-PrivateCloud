@@ -10,7 +10,7 @@ bool checkPassword(const String &pw);
 bool lockedOut();
 void recordAttempt(bool ok);
 String newSession();
-bool validSession(const char *token);
+bool validSession(const char *token, bool touch = true);
 void endSession(const char *token);
 void factoryReset();                 // erases credentials, not files
 }

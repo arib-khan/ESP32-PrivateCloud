@@ -5,7 +5,7 @@
 #include <cstring>
 
 constexpr size_t MAX_PATH_BYTES = 150;
-constexpr size_t MAX_NAME_BYTES = 58;  // leaves room for ".part" in LittleFS
+constexpr size_t MAX_NAME_BYTES = 58;  // leaves room for ".part"
 
 inline bool validUtf8(const std::string &s) {
   for (size_t i = 0; i < s.size();) {

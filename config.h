@@ -1,8 +1,11 @@
 #pragma once
 // ---- Storage backend: choose ONE ----
-#define STORAGE_LITTLEFS 1
+#define STORAGE_USB_MSC 1
 #define STORAGE_SD_SPI   2
-#define STORAGE_BACKEND  STORAGE_LITTLEFS
+#define STORAGE_LITTLEFS 3
+#ifndef STORAGE_BACKEND
+#define STORAGE_BACKEND  STORAGE_USB_MSC
+#endif
 
 // SD card wiring (only used with STORAGE_SD_SPI). Change to match your board.
 #define SD_PIN_CS   10

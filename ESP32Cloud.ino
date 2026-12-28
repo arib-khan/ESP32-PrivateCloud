@@ -17,23 +17,25 @@ static void printInfo() {
   Serial.printf("\nFlash chip: %u MB (firmware configured for %u MB)\n", (unsigned)(flash >> 20),
                 (unsigned)(ESP.getFlashChipSize() >> 20));
   if (m) Serial.printf("%s: %llu KB used of %llu KB\n", storage().name(), used / 1024, total / 1024);
-  else Serial.println("Storage NOT mounted. Nothing was erased.\n"
-                      "On a new board type:  format yes   (erases the storage area)");
+  else Serial.println(storage().problem());
   Serial.printf("Setup code / AP password: %s\n", Auth::apPassword().c_str());
 }
 
 static void command(const String &c) {
   if (c == "info") { printInfo(); Remote::printStatus(); }
+#if STORAGE_BACKEND == STORAGE_LITTLEFS
   else if (c == "format yes") {
-    if (storage().mounted()) Serial.println("Refused: storage is mounted and healthy.");
-    else if (storage().format()) { Serial.println("Formatted. Restarting."); delay(500); ESP.restart(); }
-    else Serial.println("Format failed or not supported for this storage.");
-  } else if (c == "reset yes") {
+    if (storage().mounted()) Serial.println("Refused: storage is mounted.");
+    else if (storage().format()) ESP.restart();
+    else Serial.println("LittleFS format failed.");
+  }
+#endif
+  else if (c == "reset yes") {
     Auth::factoryReset();
     Serial.println("Passwords and Wi-Fi erased (files kept). Restarting.");
     delay(500);
     ESP.restart();
-  } else if (c.length()) Serial.println("Commands: info | format yes | reset yes");
+  } else if (c.length()) Serial.println("Commands: info | reset yes");
 }
 
 void setup() {
@@ -41,13 +43,17 @@ void setup() {
   delay(1500);
   Net::begin();
   Auth::begin();
-  if (storage().begin()) cleanPartialUploads();
+  storage().begin();
+#if STORAGE_BACKEND != STORAGE_USB_MSC
+  cleanPartialUploads();
+#endif
   printInfo();
   Net::startNetworking();
   if (!startWebServer()) Serial.println("Web server failed to start");
 }
 
 void loop() {
+
   Net::loop();
   Remote::loop();
   while (Serial.available()) {

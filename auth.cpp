@@ -72,12 +72,12 @@ String newSession() {
   s->seen = millis();
   return String(s->token);
 }
-bool validSession(const char *t) {
+bool validSession(const char *t, bool touch) {
   if (strlen(t) != 32) return false;
   for (auto &s : sessions) {
     if (!s.token[0] || !sameBytes((const uint8_t *)t, (const uint8_t *)s.token, 32)) continue;
     if (millis() - s.seen > SESSION_IDLE_MS) { s.token[0] = 0; return false; }
-    s.seen = millis();
+    if (touch) s.seen = millis();
     return true;
   }
   return false;

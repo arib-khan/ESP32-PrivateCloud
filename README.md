@@ -4,7 +4,7 @@
 
 **A personal file server that fits on an ESP32-S3.**
 
-Upload from your laptop, open files on your phone, and keep the originals on the board.
+Upload from your laptop, open files on your phone, and keep the originals on the external drive.
 
 [How it works](#how-it-works) · [Quick start](#quick-start) · [SD card](#sd-card) · [Remote access](#remote-access) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
@@ -24,7 +24,7 @@ Watch a **64 KiB PDF** travel over Wi-Fi in two requests. The ESP32-S3 writes ea
 
 ![Animated upload showing HTTP requests from a laptop, SPI writes from the ESP32-S3 to an SD card, and byte counts returned to the browser](docs/images/sd-upload.gif)
 
-*Illustration with simplified timing. This example uses the [SD card configuration](#sd-card). The default build stores files in internal flash using LittleFS.*
+*Illustration with simplified timing. This example uses the [SD card configuration](#sd-card). The default build uses a USB pendrive.*
 
 <details>
 <summary>Follow the HTTP requests and file writes in the source code</summary>
@@ -52,7 +52,7 @@ If a later chunk arrives at the wrong offset, the board can return HTTP `409` wi
 | In the browser | On the board |
 | --- | --- |
 | Drag in several files and track each upload | Receives 32 KiB chunks so the browser can retry interrupted transfers |
-| Browse in list or grid view, create folders, move and rename files | Stores files in LittleFS or on a FAT32 SD card |
+| Browse in list or grid view, create folders, move and rename files | Stores files in the ESP32Cloud folder on a FAT32 USB drive or on an optional SD card |
 | Check free space before uploading | Reports storage usage and reserves 16 KiB for filesystem operations |
 
 <details>
@@ -64,27 +64,25 @@ If a later chunk arrives at the wrong offset, the board can return HTTP `409` wi
 
 ## Quick start
 
-You’ll need an **ESP32-S3**, a USB data cable, and a **2.4 GHz Wi-Fi network**. Internal flash is enough to get started. For local use only, set `REMOTE_ACCESS` to `0` in [config.h](config.h) before compiling. Remote access is enabled by default and may need PSRAM.
+You’ll need an **ESP32-S3**, a USB data cable, and a **2.4 GHz Wi-Fi network**. Bring a FAT32 USB drive. For local use only, set `REMOTE_ACCESS` to `0` in [config.h](config.h) before compiling. Remote access is enabled by default and may need PSRAM.
 
 ### 1. Install the Arduino tools
 
 1. Install Arduino IDE 2.x.
 2. In Preferences, add this Boards Manager URL:
    `https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json`
-3. In Boards Manager, install **esp32 by Espressif Systems**, version **3.3.13** (the version this was compiled with).
-4. Copy the folder `libraries/MicroLink` into the `libraries` folder of your Arduino sketchbook (usually `Documents/Arduino/libraries`), then restart the IDE. Python is needed only if you edit the UI.
+3. In Boards Manager, install **esp32 by Espressif Systems**, version **3.3.12** (the version this was compiled with).
+4. Copy both `libraries/MicroLink` and `libraries/USBHostMSC` into the `libraries` folder of your Arduino sketchbook (usually `Documents/Arduino/libraries`), then restart the IDE. Python is needed only if you edit the UI.
 
-### 2. Match the partition table to your flash
+### 2. Connect a USB drive
 
-Check the module marking (N4 = 4 MB, N8 = 8 MB, N16 = 16 MB) or run `esptool --port <PORT> flash-id`.
+USB is the default. Select STORAGE_LITTLEFS in config.h to use the original internal filesystem instead. There is no automatic fallback or migration. Keep your original partition layout when reusing LittleFS. Only the LittleFS build accepts the serial command `format yes` for an unmounted internal volume. It erases that volume.
 
-| Flash | File to copy over `partitions.csv` | File storage (before filesystem overhead) |
-|-------|------------------------------------|-------------------------------------------|
-| 4 MB  | keep as is                         | about 2 MB  |
-| 8 MB  | `partitions/8MB.csv`               | about 6 MB  |
-| 16 MB | `partitions/16MB.csv`              | about 14 MB |
+Use the USB-to-UART port for power, flashing and Serial Monitor. Check your board schematic for native USB host support and 5 V VBUS power. If needed, use a powered OTG adapter with upstream backfeed protection. Connect one FAT32 pendrive to native USB before reset. Back up the drive first and reserve the ESP32Cloud folder for this application. Mount cleanup can delete unfinished .part files there.
 
-**Choose before storing files.** Changing the partition table later means reformatting. Download your files first.
+The firmware detects one drive at a time, including through compatible external hubs. It mounts automatically on connection and releases the volume on removal. Never unplug during I/O. No USB format command exists. See [USB setup and diagnostic tests](docs/usb.md).
+
+The default partitions.csv is the original 4 MB layout and also fits larger modules. For a new LittleFS setup, choose the matching table from partitions/ before storing data. Changing layouts can make existing files inaccessible.
 
 ### 3. Flash the board
 
@@ -92,7 +90,7 @@ Open `ESP32Cloud.ino` (the folder must be named `ESP32Cloud`). Under Tools set:
 
 - Board: **ESP32S3 Dev Module**
 - Flash Size: your real size
-- USB CDC On Boot: **Enabled** if you use the native USB port, **Disabled** if you use the UART port
+- USB CDC On Boot: **Disabled**. Disable USB MSC and DFU on boot as well. The sketch uses `build_opt.h` to force all three options off even when the IDE remembers different settings. Use UART for serial output in both USB and SD builds.
 - Erase All Flash Before Sketch Upload: **Disabled** (enabling it destroys your files and settings)
 - PSRAM: **OPI PSRAM** for R8 modules (N8R8, N16R8), **QSPI PSRAM** for R2 modules
 - Partition Scheme: **Huge APP (3MB No OTA/1MB SPIFFS)**. This only raises the IDE's size limit; `partitions.csv` in the sketch folder is what gets flashed.
@@ -100,22 +98,20 @@ Open `ESP32Cloud.ino` (the folder must be named `ESP32Cloud`). Under Tools set:
 Press Upload. If the port does not connect, hold BOOT, tap RESET, release BOOT, then upload again.
 
 <details>
-<summary>Arduino CLI alternative for an N8R8 board with native USB</summary>
+<summary>Arduino CLI alternative for an N16R8 board using UART</summary>
 
-Run from the parent directory of `ESP32Cloud` after copying the 8 MB partition table. Replace `<PORT>` with your serial port.
+Run from the parent directory of `ESP32Cloud`. Replace `<PORT>` with your serial port.
 
-    arduino-cli compile --libraries ESP32Cloud/libraries --fqbn esp32:esp32:esp32s3:FlashSize=8M,PSRAM=opi,PartitionScheme=huge_app,CDCOnBoot=cdc ESP32Cloud
-    arduino-cli upload --fqbn esp32:esp32:esp32s3:FlashSize=8M,PSRAM=opi,PartitionScheme=huge_app,CDCOnBoot=cdc -p <PORT> ESP32Cloud
+    arduino-cli compile --libraries ESP32Cloud/libraries --fqbn esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=huge_app,CDCOnBoot=default ESP32Cloud
+    arduino-cli upload --fqbn esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=huge_app,CDCOnBoot=default -p <PORT> ESP32Cloud
 
 </details>
 
 ### 4. Connect for the first time
 
-> [!WARNING]
-> `format yes` erases storage. If a board with existing files fails to mount, check the partition table and storage settings before formatting.
 
 1. Open Serial Monitor at **115200** baud with line ending "Newline". Press RESET.
-2. If a new board using LittleFS reports **Storage NOT mounted**, type `format yes`. The firmware never does this on its own.
+2. Wait for the USB mount message and send `info` to check capacity.
 3. Note the **setup code / AP password**. It is random for each board.
 4. Join the Wi-Fi network `ESP-Cloud-Setup` with that password, then open `http://192.168.4.1`. Stay connected if your phone warns there is no internet.
 5. Enter the setup code, a new admin password, and your home Wi-Fi details (2.4 GHz only).
@@ -141,7 +137,7 @@ Use a 3.3 V SPI module. These are the defaults in [config.h](config.h).
 
 Files are not copied from internal flash, so download them first. Remove the card only with the power off.
 
-USB drives are currently unsupported.
+
 
 ## Remote access
 
@@ -162,7 +158,7 @@ Test it with your phone on mobile data, Wi-Fi off: sign in, upload a file, downl
 - The browser may say "Not secure" because the address is `http`. On the 100.x address the connection runs inside the encrypted tunnel. Your LAN address is still unencrypted.
 - The remote address requires Tailscale access. There are no public share links.
 - When a direct path is not possible, traffic goes through Tailscale's relays and is slower. The relay region is set to Bangalore (6). Elsewhere, change `CONFIG_ML_DERP_REGION` in `libraries/MicroLink/src/ml_arduino_config.h`.
-- MicroLink is an unofficial, beta client, not made by Tailscale. Its keys are stored unencrypted on the board. If you lose the board, remove it in the admin console.
+- MicroLink is an unofficial, beta client, not made by Tailscale. Its keys are stored unencrypted on the external drive. If you lose the board, remove it in the admin console.
 - A board without PSRAM may run out of memory. Set `REMOTE_ACCESS 0` to turn this off.
 
 ## Troubleshooting
@@ -175,7 +171,6 @@ Open Serial Monitor at **115200 baud** with **Newline** selected.
 | --- | --- |
 | `info` | Show device and storage information |
 | `reset yes` | Forget passwords and Wi-Fi settings while keeping files |
-| `format yes` | Erase and format unmounted storage where supported |
 
 ## Security and limits
 
@@ -184,7 +179,7 @@ Open Serial Monitor at **115200 baud** with **Newline** selected.
 - One request is served at a time. A long download makes other requests wait.
 - Names can be up to 58 bytes and full paths 150 bytes. Non-English characters use 2 to 4 bytes each.
 - Files must be under 2 GB. There is no folder upload, folder download, or download resume, and video seeking is not supported.
-- Internal flash is small and wears with repeated writes. Keep another copy of anything important.
+- Keep another copy of anything important.
 
 ## Development
 
@@ -200,7 +195,7 @@ Keep `CHUNK` in [web/app.js](web/app.js) aligned with `MAX_CHUNK` in [config.h](
 ESP32Cloud/
   ESP32Cloud.ino       startup and serial commands
   config.h             storage choice, pins, names, limits
-  storage.h/.cpp       storage backends (LittleFS, SD over SPI)
+  storage.h/.cpp       storage backends (USB mass storage, LittleFS, SD over SPI)
   remote.h/.cpp        access from anywhere (Tailscale)
   libraries/MicroLink/ Tailscale client, repackaged for Arduino IDE
   web.h/.cpp           HTTP API: list, upload, download, file operations

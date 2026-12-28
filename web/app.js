@@ -42,18 +42,49 @@ $('gate').onsubmit = async e => {
 };
 function showApp() { $('gate').hidden = true; $('app').hidden = false; refresh(); }
 
+let generation = 0, mediaProblem = '', checkingMedia = false;
+function unavailable(message) {
+  mediaProblem = message;
+  $('usage').textContent = message;
+  $('bar').style.width = '0%';
+  items = [];
+  $('files').replaceChildren();
+  $('upBtn').disabled = $('dirBtn').disabled = true;
+}
+setInterval(async () => {
+  if (checkingMedia || document.hidden || $('app').hidden || $('dlg').open) return;
+  checkingMedia = true;
+  try {
+    const s = await api('/api/media');
+    if (s.problem) {
+      if (s.problem !== mediaProblem) unavailable(s.problem);
+    } else if (s.generation !== generation || mediaProblem) {
+      if ($('dlg').open) return;
+      cwd = '/';
+      await refresh();
+    }
+  } catch { /* The next check retries after a temporary network outage. */ }
+  finally { checkingMedia = false; }
+}, 4000);
 async function status() {
   const s = await api('/api/status');
+  generation = s.generation || 0;
   const pct = s.total ? s.used / s.total * 100 : 0;
   $('bar').style.width = pct + '%';
   $('bar').className = pct > 90 ? 'full' : '';
-  $('usage').textContent = s.mounted ? `${size(s.used)} used of ${size(s.total)}. ${size(s.free)} free.` : 'Storage is not mounted. Check the serial monitor.';
+  $('usage').textContent = s.mounted ? `${size(s.used)} used of ${size(s.total)}. ${size(s.free)} free.` : (s.storageError || 'Storage is not mounted.');
   $('device').textContent = `${s.storage}. Flash chip ${size(s.flash)}. Address ${s.ip}.`;
+  return s.mounted;
 }
 async function refresh() {
   const dir = cwd;
   try {
-    await status();
+    if (!await status()) {
+      unavailable($('usage').textContent);
+      return;
+    }
+    mediaProblem = '';
+    $('upBtn').disabled = $('dirBtn').disabled = false;
     const d = await api('/api/list?path=' + enc(dir));
     if (dir !== cwd) return;
     items = d.items.sort((a, b) => b.d - a.d || a.n.localeCompare(b.n));
@@ -117,7 +148,7 @@ function dialog(title, fields = [], ok = 'OK', extra = [], danger = false) {
   });
 }
 async function op(form) {
-  try { await api('/api/fileop', form); } catch (x) { toast(x.message); }
+  try { await api('/api/fileop?generation=' + generation, form); } catch (x) { toast(x.message); }
   refresh();
 }
 async function actions(i, p) {
@@ -142,8 +173,9 @@ async function actions(i, p) {
 
 /* ---------- uploads ---------- */
 function addFiles(list) {
+  if (mediaProblem) return toast(mediaProblem);
   for (const file of list) {
-    const job = { file, path: join(cwd, file.name), cancelled: false };
+    const job = { file, generation, path: join(cwd, file.name), cancelled: false };
     job.label = el('span', { className: 'meta', textContent: 'Waiting' });
     job.prog = el('i');
     job.btn = el('button', { textContent: 'Cancel', onclick: () => {
@@ -170,7 +202,7 @@ async function pump() {
       job.label.textContent = 'Done'; job.btn.textContent = 'Dismiss';
       setTimeout(() => job.row.remove(), 2500);
     } catch (x) {
-      if (job.cancelled || x.message !== 'Sign in again') api('/api/cancel?path=' + enc(job.path), {}).catch(() => {});
+      if (job.cancelled || x.message !== 'Sign in again') api('/api/cancel?generation=' + job.generation + '&path=' + enc(job.path), {}).catch(() => {});
       if (job.cancelled) job.row.remove();
       else { job.label.textContent = x.message; job.label.className = 'err'; job.btn.textContent = 'Dismiss'; }
     }
@@ -182,7 +214,7 @@ async function pump() {
 function send(job, offset, overwrite) {
   return new Promise((resolve, reject) => {
     const x = job.xhr = new XMLHttpRequest();
-    x.open('POST', `/api/upload?path=${enc(job.path)}&offset=${offset}&size=${job.file.size}${overwrite ? '&overwrite=1' : ''}`);
+    x.open('POST', `/api/upload?generation=${job.generation}&path=${enc(job.path)}&offset=${offset}&size=${job.file.size}${overwrite ? '&overwrite=1' : ''}`);
     x.setRequestHeader('X-NAS', '1');
     x.timeout = 60000;
     x.upload.onprogress = e => progress(job, offset + e.loaded);

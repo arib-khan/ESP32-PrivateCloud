@@ -9,7 +9,6 @@
 #include <dirent.h>
 #include <esp_flash.h>
 #include <esp_http_server.h>
-#include <esp_partition.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -206,7 +205,14 @@ esp_err_t hLogin(httpd_req_t *r) {
 // Every handler below this line goes through these guards.
 #define NEED_AUTH() if (!authed(r)) return fail(r, "401 Unauthorized", "Sign in again")
 #define NEED_WRITE() NEED_AUTH(); if (!ownPage(r)) return fail(r, "403 Forbidden", "Forbidden")
-#define NEED_FS() if (!storage().mounted()) return fail(r, "503 Service Unavailable", "Storage is not mounted")
+#define NEED_FS() \
+  std::unique_lock<std::recursive_mutex> fileGuard(storage().io, std::try_to_lock); \
+  if (!fileGuard || !storage().mounted()) return fail(r, "503 Service Unavailable", storage().problem())
+
+bool sameDrive(httpd_req_t *r) {
+  String gen;
+  return !query(r, "generation", gen) || gen == String(storage().generation.load());
+}
 
 esp_err_t hLogout(httpd_req_t *r) {
   NEED_WRITE();
@@ -215,18 +221,30 @@ esp_err_t hLogout(httpd_req_t *r) {
   return ok(r);
 }
 
+// Background media checks must not keep an idle admin session alive or
+// trigger FAT free-space scans. Only read the worker's published state.
+esp_err_t hMedia(httpd_req_t *r) {
+  char t[40];
+  if (!sessionToken(r, t) || !Auth::validSession(t, false))
+    return fail(r, "401 Unauthorized", "Sign in again");
+  bool ready = storage().mounted();
+  return reply(r, String("{\"generation\":") + num(storage().generation.load()) +
+                  ",\"problem\":" + jsonStr(ready ? "" : storage().problem()) + "}");
+}
+
 esp_err_t hStatus(httpd_req_t *r) {
   NEED_AUTH();
   uint64_t total = 0, used = 0;
-  bool mounted = storage().usage(total, used);
+  std::unique_lock<std::recursive_mutex> guard(storage().io, std::try_to_lock);
+  bool mounted = guard && storage().usage(total, used);
   uint32_t flash = 0;
   esp_flash_get_physical_size(nullptr, &flash);
-  const esp_partition_t *part =
-      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "littlefs");
   bool sta = WiFi.status() == WL_CONNECTED;
   String j = String("{\"storage\":") + jsonStr(storage().name()) + ",\"mounted\":" + (mounted ? "true" : "false") +
+             ",\"generation\":" + num(storage().generation.load()) +
+             ",\"storageError\":" + jsonStr(mounted ? "" : storage().problem()) +
              ",\"total\":" + num(total) + ",\"used\":" + num(used) + ",\"free\":" + num(total - used) +
-             ",\"flash\":" + num(flash) + ",\"partition\":" + num(part ? part->size : 0) +
+             ",\"flash\":" + num(flash) +
              ",\"ip\":" + jsonStr((sta ? WiFi.localIP() : WiFi.softAPIP()).toString().c_str()) +
              ",\"ssid\":" + jsonStr(sta ? WiFi.SSID().c_str() : "") + ",\"heap\":" + num(ESP.getFreeHeap()) + "}";
   return reply(r, j);
@@ -242,7 +260,7 @@ esp_err_t hList(httpd_req_t *r) {
   httpd_resp_set_hdr(r, "Cache-Control", "no-store");
   esp_err_t err = httpd_resp_sendstr_chunk(r, "{\"items\":[");
   bool first = true;
-  while (err == ESP_OK) {
+  while (storage().mounted() && err == ESP_OK) {
     dirent *e = readdir(d);
     if (!e) break;
     String name = e->d_name;
@@ -256,7 +274,7 @@ esp_err_t hList(httpd_req_t *r) {
     err = httpd_resp_sendstr_chunk(r, item.c_str());
   }
   closedir(d);
-  if (err != ESP_OK) return ESP_FAIL;
+  if (!storage().mounted() || err != ESP_OK) return ESP_FAIL;
   httpd_resp_sendstr_chunk(r, "]}");
   return httpd_resp_sendstr_chunk(r, nullptr);
 }
@@ -283,8 +301,8 @@ esp_err_t hDownload(httpd_req_t *r) {
   httpd_resp_set_hdr(r, "Cache-Control", "no-store");
   esp_err_t err = ESP_OK;
   size_t n;
-  while (err == ESP_OK && (n = fread(ioBuf, 1, sizeof ioBuf, f)) > 0) err = httpd_resp_send_chunk(r, ioBuf, n);
-  bool readError = ferror(f);
+  while (storage().mounted() && err == ESP_OK && (n = fread(ioBuf, 1, sizeof ioBuf, f)) > 0) err = httpd_resp_send_chunk(r, ioBuf, n);
+  bool readError = !storage().mounted() || ferror(f);
   fclose(f);
   // Closing without the final chunk tells the browser the download is incomplete.
   if (err != ESP_OK || readError) return ESP_FAIL;
@@ -294,6 +312,7 @@ esp_err_t hDownload(httpd_req_t *r) {
 // One chunk per request: /api/upload?path=&offset=&size=&overwrite=
 esp_err_t hUpload(httpd_req_t *r) {
   NEED_WRITE(); NEED_FS();
+  if (!sameDrive(r)) return fail(r, "409 Conflict", "Drive changed. Refresh and retry.");
   String path, sOff, sSize, over;
   if (!query(r, "path", path) || path == "/" || !goodPath(path))
     return fail(r, "400 Bad Request", "Invalid file name or path too long");
@@ -314,7 +333,7 @@ esp_err_t hUpload(httpd_req_t *r) {
     if (exists(path) && over != "1") return fail(r, "409 Conflict", "exists");
     unlink(part.c_str());
     uint64_t total = 0, used = 0;
-    storage().usage(total, used);
+    if (!storage().usage(total, used)) return fail(r, "503 Service Unavailable", storage().problem());
     if (size + SPACE_RESERVE > total - used) return fail(r, "507 Insufficient Storage", "Not enough free space");
   } else {
     uint64_t have = stat(part.c_str(), &st) == 0 ? st.st_size : 0;
@@ -334,6 +353,7 @@ esp_err_t hUpload(httpd_req_t *r) {
     int n = httpd_req_recv(r, ioBuf, left < sizeof ioBuf ? left : sizeof ioBuf);
     if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) continue;
     if (n <= 0) { fclose(f); return ESP_FAIL; }  // keep .part so the browser can resume
+    if (!storage().mounted()) { fclose(f); return ESP_FAIL; }
     if (fwrite(ioBuf, 1, n, f) != (size_t)n) {
       fclose(f);
       unlink(part.c_str());
@@ -346,6 +366,7 @@ esp_err_t hUpload(httpd_req_t *r) {
     unlink(part.c_str());
     return fail(r, "507 Insufficient Storage", "Write failed. Storage may be full");
   }
+  if (!storage().mounted()) return ESP_FAIL;
   if (off + len == size) {
     if (!storage().renameReplaces()) unlink(dst.c_str());
     if (rename(part.c_str(), dst.c_str())) return fail(r, "500 Internal Server Error", "Could not save the file");
@@ -355,6 +376,7 @@ esp_err_t hUpload(httpd_req_t *r) {
 
 esp_err_t hCancel(httpd_req_t *r) {
   NEED_WRITE(); NEED_FS();
+  if (!sameDrive(r)) return fail(r, "409 Conflict", "Drive changed. Refresh and retry.");
   String path;
   if (!query(r, "path", path) || path == "/" || !goodPath(path)) return fail(r, "400 Bad Request", "Invalid path");
   unlink((full(path) + ".part").c_str());
@@ -364,6 +386,7 @@ esp_err_t hCancel(httpd_req_t *r) {
 // mkdir, delete, rename and move
 esp_err_t hFileOp(httpd_req_t *r) {
   NEED_WRITE(); NEED_FS();
+  if (!sameDrive(r)) return fail(r, "409 Conflict", "Drive changed. Refresh and retry.");
   char body[1024];
   String op, path, to;
   if (!readForm(r, body, sizeof body)) return fail(r, "400 Bad Request", "Bad request");
@@ -405,7 +428,7 @@ esp_err_t hWifi(httpd_req_t *r) {
 void cleanPartialUploads() {
   if (!storage().mounted()) return;
   std::vector<String> dirs{storage().root()};
-  while (!dirs.empty()) {
+  while (storage().mounted() && !dirs.empty()) {
     String cur = dirs.back();
     dirs.pop_back();
     std::vector<String> stale;
@@ -447,6 +470,7 @@ bool startWebServer() {
   route("/api/login", HTTP_POST, hLogin);
   route("/api/logout", HTTP_POST, hLogout);
   route("/api/status", HTTP_GET, hStatus);
+  route("/api/media", HTTP_GET, hMedia);
   route("/api/list", HTTP_GET, hList);
   route("/api/file", HTTP_GET, hDownload);
   route("/api/upload", HTTP_POST, hUpload);
